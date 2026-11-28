@@ -1,8 +1,10 @@
 name: Build chopin KSU Kernel
 
-# 目标设备: Redmi Note 10 Pro 5G (chopin / M2104K10AC)
-# 内核: 4.14.186-gaa24d707761c  non-GKI
-# 方案: SukiSU-Nova + 设备原始 config 为基线 + clang-r383902(与官方同款)
+# Target : Redmi Note 10 Pro 5G (chopin / M2104K10AC), MT6893, MIUI V14.0.8.0
+# Kernel : 4.14.186-gaa24d707761c (non-GKI)
+# Root   : SukiSU-Nova v3.0.0
+# Config : device-exported /proc/config.gz as baseline (5628 lines)
+# Toolchain: clang-r383902 (matches stock kernel: clang 11.0.1 + LLD 11.0.1)
 
 on:
   workflow_dispatch:
@@ -10,11 +12,19 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 120
     env:
       ARCH: arm64
       SUBARCH: arm64
 
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+                      /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -26,10 +36,6 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             zip unzip git curl wget python3 cpio xz-utils
 
-      # ---------------------------------------------------------------
-      # clang-r383902 —— 与官方内核完全相同的工具链
-      # 设备 /proc/version 实测: Android (6443078 based on r383902) clang 11.0.1 + LLD 11.0.1
-      # ---------------------------------------------------------------
       - name: Fetch clang r383902
         run: |
           mkdir -p $HOME/clang && cd $HOME/clang
@@ -40,18 +46,16 @@ jobs:
           echo "$HOME/clang/bin" >> $GITHUB_PATH
           "$HOME/clang/bin/clang" --version | head -3
 
-      # ---------------------------------------------------------------
-      # 内核源码
-      # ---------------------------------------------------------------
       - name: Clone kernel source
         run: |
           git clone --depth 1 -b S \
             https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S kernel
-          ls kernel/arch/arm64/configs/ | grep -i chopin
+          ls kernel/arch/arm64/configs/ | grep -i chopin || true
 
-      # ---------------------------------------------------------------
-      # SukiSU-Nova 集成
-      # --------------------------------------------------------------------------
+      # ------------------------------------------------------------------
+      # SukiSU-Nova integration (manual, because upstream setup.sh requires
+      # a private git host that is unreachable from CI)
+      # ------------------------------------------------------------------
       - name: Integrate SukiSU-Nova
         run: |
           cd kernel
@@ -67,10 +71,10 @@ jobs:
           echo '=== Kconfig tail ==='; tail -6 drivers/Kconfig
           test -d drivers/kernelsu || { echo 'FATAL: kernelsu symlink broken'; exit 1; }
 
-      # ---------------------------------------------------------------
-      # path_umount() 在 4.14 不存在（已实测确认 fs/namespace.c 3576 行无此符号）
-      # KSU 的 setuid hook 要用它，缺失会导致编译直接失败
-      # ---------------------------------------------------------------
+      # ------------------------------------------------------------------
+      # path_umount() does not exist in 4.14 (verified: fs/namespace.c has
+      # 3576 lines and no such symbol). SukiSU setuid hook needs it.
+      # ------------------------------------------------------------------
       - name: Patch path_umount for 4.14
         run: |
           cd kernel
@@ -82,50 +86,57 @@ jobs:
             tail -38 fs/namespace.c
           fi
 
-      # ---------------------------------------------------------------
-      # 配置 —— 用设备真实 config 作基线，只改必需项
-      # 设备实测: KPROBES=off, EXT4_FS=y, KALLSYMS=y, HAVE_SYSCALL_TRACEPOINTS=y
-      # SukiSU Kconfig: depends on KPROBES && EXT4_FS
-      # ---------------------------------------------------------------
+      # ------------------------------------------------------------------
+      # Device config facts (measured from the phone):
+      #   KPROBES      = not set   -> must be enabled (KSU depends on it)
+      #   EXT4_FS      = y
+      #   KALLSYMS     = y
+      #   HAVE_SYSCALL_TRACEPOINTS = y   (SukiSU main hook path)
+      #   DEBUG_INFO   = y         -> disable to keep Image under 128 MB
+      # ------------------------------------------------------------------
       - name: Configure from device baseline
         run: |
           cd kernel
           mkdir -p out
           cp "$GITHUB_WORKSPACE/device.config" out/.config
 
-          # 打开唯一的硬缺口
           echo 'CONFIG_KPROBES=y' >> out/.config
           echo 'CONFIG_KSU=y'     >> out/.config
 
-          # 明确关掉不需要的（KPM 会 select KALLSYMS_ALL，影响稳定性）
-          echo '# CONFIG_KPM is not set'            >> out/.config
-          echo '# CONFIG_KSU_DEBUG is not set'      >> out/.config
-          echo '# CONFIG_DEBUG_INFO is not set'     >> out/.config
+          echo '# CONFIG_KPM is not set'                >> out/.config
+          echo '# CONFIG_KSU_DEBUG is not set'          >> out/.config
+          echo '# CONFIG_DEBUG_INFO is not set'         >> out/.config
           echo '# CONFIG_DEBUG_INFO_REDUCED is not set' >> out/.config
-
-          # 固定版本串，避免 depth=1 无 git describe 导致 setlocalversion 行为异常
-          echo '# CONFIG_LOCALVERSION_AUTO is not set' >> out/.config
+          echo '# CONFIG_LOCALVERSION_AUTO is not set'  >> out/.config
 
           make O=out ARCH=$ARCH olddefconfig
 
           echo '=== FINAL CONFIG CHECK ==='
           grep -E '^CONFIG_(KSU|KPROBES|KRETPROBES|KPROBE_EVENTS|HAVE_KPROBES|HAVE_SYSCALL_TRACEPOINTS|EXT4_FS|KALLSYMS|KALLSYMS_ALL|TRACEPOINTS|DEBUG_INFO)=' out/.config || true
-          echo '--- expected: KSU=y KPROBES=y KRETPROBES=y EXT4_FS=y KALLSYMS=y ---'
-          echo '--- must be absent: KALLSYMS_ALL=y / DEBUG_INFO=y ---'
+          echo '--- expect: KSU=y KPROBES=y KRETPROBES=y EXT4_FS=y KALLSYMS=y ---'
+          echo '--- expect absent: KALLSYMS_ALL=y DEBUG_INFO=y ---'
 
+      # ------------------------------------------------------------------
+      # -j2: clang-r383902 peaks at 3-4 GB RSS on some MTK translation units.
+      # With -j4 on a 16 GB runner the OOM killer fires and the parent make
+      # sees EPIPE ("LLVM ERROR: IO failure on output stream: Broken pipe").
+      # ------------------------------------------------------------------
       - name: Build
         run: |
           cd kernel
-          make -j$(nproc) O=out ARCH=$ARCH \
+          free -h
+          echo "--- nproc: $(nproc) ---"
+          set -o pipefail
+          make -j2 O=out ARCH=$ARCH \
             CC=clang \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LD=ld.lld AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            KCFLAGS="-Wno-error" \
-            > ../build.log 2>&1 \
-            || { echo '======= BUILD FAILED, last 100 lines ======='; tail -100 ../build.log; exit 1; }
+            KCFLAGS="-Wno-error -Wno-undef" \
+            2>&1 | tee ../build.log \
+            || { echo '======= BUILD FAILED, last 120 lines ======='; tail -120 ../build.log; exit 1; }
           echo '======= BUILD OK ======='
           tail -20 ../build.log
 
@@ -136,7 +147,7 @@ jobs:
             p="kernel/out/arch/arm64/boot/$f"
             [ -f "$p" ] && { echo "== $f"; ls -lh "$p"; md5sum "$p"; }
           done
-          echo '== KSU 符号是否编进内核 =='
+          echo '== KSU symbols in System.map =='
           grep -c 'ksu_' kernel/out/System.map 2>/dev/null || echo 'System.map missing'
           grep -E ' (ksu_|kernelsu)' kernel/out/System.map 2>/dev/null | head -5 || true
 
