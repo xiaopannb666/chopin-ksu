@@ -25,6 +25,12 @@ def inject(path, function, anchor, code):
 replace(nova / "kernel_includes.h", "#include <linux/static_call.h>\n", "")
 # Avoid pulling KPM's 4.19+ memory API into a build with KPM disabled.
 replace(nova / "kernel_compat.h", "#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)\n#define KSU_CAN_USE_KPM", "#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0) && defined(CONFIG_KPM)\n#define KSU_CAN_USE_KPM")
+replace(nova / "kernel_compat.h", "#ifndef __nocfi", """/* kvcalloc was introduced after 4.14; kvmalloc_array checks overflow. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)
+#define kvcalloc(n, size, flags) kvmalloc_array((n), (size), (flags) | __GFP_ZERO)
+#endif
+
+#ifndef __nocfi""")
 
 inject(kernel / "fs/exec.c", "static int do_execveat_common(", "\t/*\n\t * We move the actual failure", """#ifdef CONFIG_KSU
 	{
