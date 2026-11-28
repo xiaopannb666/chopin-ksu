@@ -53,19 +53,31 @@ jobs:
           test -f kernel/arch/arm64/boot/dts/mediatek/chopin.dts && echo 'chopin.dts present'
 
       # ------------------------------------------------------------------
-      # SukiSU-Nova BUILTIN branch (not main). main is LKM-oriented and has
-      # a syscall-dispatcher subsystem that needs syscall_fn_t (4.17+) and
-      # register_trace_prio_sys_enter (4.20+), neither of which exist in
-      # 4.14. builtin uses lsm_hook + mount_hide + sucompat instead, and
-      # guards 5.10+ only code (selinux_hide) with LINUX_VERSION_CODE.
+      # KernelSU OFFICIAL (tiann/KernelSU), NOT SukiSU-Nova.
+      #
+      # Why: SukiSU-Nova's hook/lsm_hook.c does
+      #        #include "linux/static_call.h"        <- unconditional
+      # while upstream does
+      #        #if LINUX_VERSION_CODE >= KERNEL_VERSION(6,12,0)
+      #        #include "linux/static_call.h"
+      #        #endif
+      # static_call / lsm_static_call are 5.10+ (12.0 in-tree LSM);
+      # 4.14 has neither the header nor the type, so SukiSU-Nova cannot
+      # compile here. Upstream guards it and falls back to
+      # security_hook_heads, which 4.14 does have.
+      #
+      # Reference: bdydgz114514/pfgm00-kernelsu builds exactly this way
+      # on an MTK 4.14.186 tree (OPPO A93s 5G).
+      #
+      # Upstream ships kernel/Kbuild (standard kbuild, obj-$(CONFIG_KSU)
+      # += kernelsu.o) plus kernel/Makefile (LKM mode). kbuild prefers
+      # Kbuild, so copying the directory is enough.
       # ------------------------------------------------------------------
-      - name: Integrate SukiSU-Nova builtin
+      - name: Integrate KernelSU (official, 4.14-compatible)
         run: |
-          git clone --depth 1 -b builtin \
-            https://github.com/SukiSU-Nova/SukiSU-Nova KernelSU
+          git clone --depth 1 https://github.com/tiann/KernelSU KernelSU
+          cd KernelSU && git log -1 --oneline && cd ..
 
-          # copy (not symlink): the builtin Makefile resolves $(srctree)/$(src)
-          # and needs a real directory for $(obj)/preinit artefacts
           rm -rf kernel/drivers/kernelsu
           cp -r KernelSU/kernel kernel/drivers/kernelsu
           rm -rf kernel/drivers/kernelsu/.git
@@ -77,10 +89,11 @@ jobs:
             || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
           echo '=== drivers/Makefile tail ==='; tail -3 drivers/Makefile
-          echo '=== KSU Makefile head ==='; head -5 drivers/kernelsu/Makefile
-          test -f drivers/kernelsu/ksu_main.c && echo 'ksu_main.c OK'
-          test -f drivers/kernelsu/feature/mount_hide.c && echo 'mount_hide.c OK'
-          grep -c 'syscall_hook' drivers/kernelsu/ksu_main.c || echo 'no syscall_hook (good)'
+          echo '=== Kbuild head ==='; head -6 drivers/kernelsu/Kbuild
+          test -f drivers/kernelsu/core/init.c && echo 'core/init.c OK'
+          test -f drivers/kernelsu/hook/arm64/syscall_hook.c && echo 'arm64 syscall_hook OK'
+          echo '--- static_call guard check (must be version-gated) ---'
+          grep -B2 -A2 'static_call.h' drivers/kernelsu/hook/lsm_hook.c || true
 
       # ------------------------------------------------------------------
       # path_umount(): absent in 4.14 (fs/namespace.c 3576 lines, verified).
