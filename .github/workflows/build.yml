@@ -72,6 +72,7 @@ jobs:
           args=(O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
           make "${args[@]}" prepare modules_prepare init/version.o 2>&1 | tee ../prepare.log
           test -f out/include/generated/compile.h
+          make -j2 "${args[@]}" security/selinux/ fs/exec.o fs/open.o fs/stat.o fs/read_write.o fs/namespace.o kernel/reboot.o 2>&1 | tee -a ../prepare.log
           make -k -j2 "${args[@]}" drivers/kernelsu/ 2>&1 | tee ../ksu-check.log
       - name: Build full kernel
         run: |
