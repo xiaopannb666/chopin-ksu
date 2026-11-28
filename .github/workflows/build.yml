@@ -1,4 +1,4 @@
-name: Build verified chopin KernelSU
+name: Build verified chopin Nova builtin
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ jobs:
       ARCH: arm64
       SUBARCH: arm64
       KERNEL_REV: e42bf49925bc0eb8460d844823a1a06f10311fb9
-      KSU_REV: 0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d
+      KSU_REV: 4bec532dd447e2852aa8932afa768255350c103a
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
@@ -37,7 +37,7 @@ jobs:
           test "$(git -C kernel rev-parse HEAD)" = "$KERNEL_REV"
           test -f kernel/arch/arm64/boot/dts/mediatek/chopin.dts
           git init KernelSU
-          git -C KernelSU remote add origin https://github.com/tiann/KernelSU
+          git -C KernelSU remote add origin https://github.com/SukiSU-Nova/SukiSU-Nova
           git -C KernelSU fetch --depth=1 origin "$KSU_REV"
           git -C KernelSU checkout --detach FETCH_HEAD
           test "$(git -C KernelSU rev-parse HEAD)" = "$KSU_REV"
@@ -48,21 +48,22 @@ jobs:
           cd kernel
           ln -s ../../KernelSU/kernel drivers/kernelsu
           test -f drivers/kernelsu/include/uapi/app_profile.h
-          test -f drivers/kernelsu/Kbuild
+          test -f drivers/kernelsu/Makefile
           grep -q 'kernelsu/' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'kernelsu/Kconfig' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
           if ! grep -qE '^(int|void) path_umount\(' fs/namespace.c; then
             cat "$GITHUB_WORKSPACE/fs_namespace_append.c" >> fs/namespace.c
           fi
+          cd ..
+          python3 integrate_nova.py kernel KernelSU
       - name: Configure using measured device baseline
         run: |
           cd kernel
           mkdir -p out
           cp "$GITHUB_WORKSPACE/device.config" out/.config
-          scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS -e KRETPROBES -d DEBUG_INFO -d DEBUG_INFO_REDUCED -d LOCALVERSION_AUTO --set-str LOCALVERSION '-gaa24d707761c'
+          scripts/config --file out/.config -e KSU -d KSU_SUSFS -d KPM -d KSU_FEATURE_ADBROOT -d DEBUG_INFO -d DEBUG_INFO_REDUCED -d LOCALVERSION_AUTO --set-str LOCALVERSION '-gaa24d707761c'
           make O=out ARCH=arm64 olddefconfig
           grep -q '^CONFIG_KSU=y$' out/.config
-          grep -q '^CONFIG_KPROBES=y$' out/.config
           grep -q '^CONFIG_EXT4_FS=y$' out/.config
       - name: Prepare and compile KernelSU first
         run: |
@@ -71,7 +72,7 @@ jobs:
           args=(O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
           make "${args[@]}" prepare modules_prepare init/version.o 2>&1 | tee ../prepare.log
           test -f out/include/generated/compile.h
-          make -j2 "${args[@]}" drivers/kernelsu/ 2>&1 | tee ../ksu-check.log
+          make -k -j2 "${args[@]}" drivers/kernelsu/ 2>&1 | tee ../ksu-check.log
       - name: Build full kernel
         run: |
           set -o pipefail
