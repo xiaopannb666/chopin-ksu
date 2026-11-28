@@ -21,6 +21,12 @@ def inject(path, function, anchor, code):
     path.write_text(text)
 
 
+# The pinned vendor tree accidentally selects its empty -n object list.
+# Use the supplied control/hw/full/mini/panic and ARM64 implementations.
+replace(kernel / "drivers/misc/mediatek/aee/mrdump/Makefile",
+        "mrdump-objs := $(mrdump-objs-n)",
+        "mrdump-objs := $(mrdump-objs-y)")
+
 # static_call is not used in the builtin tree and was introduced after 4.14.
 replace(nova / "kernel_includes.h", "#include <linux/static_call.h>\n", "")
 # Avoid pulling KPM's 4.19+ memory API into a build with KPM disabled.

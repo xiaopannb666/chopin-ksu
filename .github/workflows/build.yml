@@ -15,12 +15,21 @@ jobs:
       SUBARCH: arm64
       KERNEL_REV: e42bf49925bc0eb8460d844823a1a06f10311fb9
       KSU_REV: 4bec532dd447e2852aa8932afa768255350c103a
+      CCACHE_DIR: /home/runner/.cache/chopin-ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/chopin-ccache
+          key: chopin-clang11-${{ github.run_id }}
+          restore-keys: chopin-clang11-
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi zip unzip git curl python3 cpio xz-utils
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi zip unzip git curl python3 cpio xz-utils ccache
+          ccache --max-size=3G
       - name: Fetch matching clang r383902
         run: |
           mkdir -p "$RUNNER_TEMP/clang"
@@ -69,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           cd kernel
-          args=(O=out ARCH=arm64 LOCALVERSION= CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
+          args=(O=out ARCH=arm64 LOCALVERSION= 'CC=ccache clang' CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
           make "${args[@]}" prepare modules_prepare init/version.o 2>&1 | tee ../prepare.log
           test -f out/include/generated/compile.h
           make -j2 "${args[@]}" security/selinux/ fs/exec.o fs/open.o fs/stat.o fs/read_write.o fs/namespace.o kernel/reboot.o 2>&1 | tee -a ../prepare.log
@@ -78,7 +87,7 @@ jobs:
         run: |
           set -o pipefail
           cd kernel
-          args=(O=out ARCH=arm64 LOCALVERSION= CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
+          args=(O=out ARCH=arm64 LOCALVERSION= 'CC=ccache clang' CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
           make -j2 "${args[@]}" 2>&1 | tee ../build.log
           test -s out/arch/arm64/boot/Image
           test -s out/Module.symvers
@@ -92,6 +101,11 @@ jobs:
           done
           cd artifacts
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /home/runner/.cache/chopin-ccache
+          key: chopin-clang11-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
