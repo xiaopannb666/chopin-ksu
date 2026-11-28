@@ -62,14 +62,14 @@ jobs:
           mkdir -p out
           cp "$GITHUB_WORKSPACE/device.config" out/.config
           scripts/config --file out/.config -e KSU -d KSU_SUSFS -d KPM -d KSU_FEATURE_ADBROOT -d DEBUG_INFO -d DEBUG_INFO_REDUCED -d LOCALVERSION_AUTO --set-str LOCALVERSION '-gaa24d707761c'
-          make O=out ARCH=arm64 olddefconfig
+          make O=out ARCH=arm64 LOCALVERSION= olddefconfig
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_EXT4_FS=y$' out/.config
       - name: Prepare and compile KernelSU first
         run: |
           set -o pipefail
           cd kernel
-          args=(O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
+          args=(O=out ARCH=arm64 LOCALVERSION= CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
           make "${args[@]}" prepare modules_prepare init/version.o 2>&1 | tee ../prepare.log
           test -f out/include/generated/compile.h
           make -j2 "${args[@]}" security/selinux/ fs/exec.o fs/open.o fs/stat.o fs/read_write.o fs/namespace.o kernel/reboot.o 2>&1 | tee -a ../prepare.log
@@ -78,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           cd kernel
-          args=(O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
+          args=(O=out ARCH=arm64 LOCALVERSION= CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
           make -j2 "${args[@]}" 2>&1 | tee ../build.log
           test -s out/arch/arm64/boot/Image
           test -s out/Module.symvers
