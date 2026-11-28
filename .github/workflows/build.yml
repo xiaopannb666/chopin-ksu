@@ -133,13 +133,19 @@ jobs:
         run: |
           cd kernel
           set -o pipefail
-          make -j2 O=out ARCH=$ARCH \
+          MAKE_ARGS="O=out ARCH=$ARCH \
             CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            drivers/kernelsu/ 2>&1 | tail -80
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
+
+          echo '--- prepare (generates include/generated/compile.h) ---'
+          make $MAKE_ARGS prepare modules_prepare 2>&1 | tail -20
+          ls -la out/include/generated/compile.h || echo 'compile.h STILL MISSING'
+
+          echo '--- compile drivers/kernelsu/ ---'
+          make -j2 $MAKE_ARGS drivers/kernelsu/ 2>&1 | tail -80
           echo '======= KSU-ONLY COMPILE OK ======='
 
       # ------------------------------------------------------------------
