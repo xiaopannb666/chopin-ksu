@@ -1,13 +1,10 @@
-name: Build chopin KSU Kernel
-
-# Target : Redmi Note 10 Pro 5G (chopin / M2104K10AC), MT6893, MIUI V14.0.8.0
-# Kernel : 4.14.186-gaa24d707761c (non-GKI)
-# Root   : SukiSU-Nova v3.0.0 -- ** builtin branch ** (non-GKI, unity build)
-# Config : device-exported /proc/config.gz as baseline (5628 lines)
-# Toolchain: clang-r383902 (matches stock: clang 11.0.1 + LLD 11.0.1)
+name: Build verified chopin KernelSU
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -16,206 +13,87 @@ jobs:
     env:
       ARCH: arm64
       SUBARCH: arm64
-
+      KERNEL_REV: e42bf49925bc0eb8460d844823a1a06f10311fb9
+      KSU_REV: 0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
-                      /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
-          sudo apt-get clean
-          df -h /
-
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install build deps
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev libelf-dev \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            zip unzip git curl wget python3 cpio xz-utils
-
-      - name: Fetch clang r383902
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi zip unzip git curl python3 cpio xz-utils
+      - name: Fetch matching clang r383902
         run: |
-          mkdir -p $HOME/clang && cd $HOME/clang
-          curl -L -o clang.tar.gz --retry 5 --retry-all-errors \
-            'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-12.0.0_r1/clang-r383902.tar.gz'
-          tar -xf clang.tar.gz
-          rm -f clang.tar.gz
-          echo "$HOME/clang/bin" >> $GITHUB_PATH
-          "$HOME/clang/bin/clang" --version | head -3
-
-      - name: Clone kernel source
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fL --retry 5 --retry-all-errors 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-12.0.0_r1/clang-r383902.tar.gz' -o "$RUNNER_TEMP/clang.tar.gz"
+          tar -xf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+      - name: Fetch pinned kernel and KernelSU
         run: |
-          git clone --depth 1 -b S \
-            https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S kernel
-          test -f kernel/arch/arm64/boot/dts/mediatek/chopin.dts && echo 'chopin.dts present'
-
-      # ------------------------------------------------------------------
-      # KernelSU OFFICIAL (tiann/KernelSU), NOT SukiSU-Nova.
-      #
-      # Why: SukiSU-Nova's hook/lsm_hook.c does
-      #        #include "linux/static_call.h"        <- unconditional
-      # while upstream does
-      #        #if LINUX_VERSION_CODE >= KERNEL_VERSION(6,12,0)
-      #        #include "linux/static_call.h"
-      #        #endif
-      # static_call / lsm_static_call are 5.10+ (12.0 in-tree LSM);
-      # 4.14 has neither the header nor the type, so SukiSU-Nova cannot
-      # compile here. Upstream guards it and falls back to
-      # security_hook_heads, which 4.14 does have.
-      #
-      # Reference: bdydgz114514/pfgm00-kernelsu builds exactly this way
-      # on an MTK 4.14.186 tree (OPPO A93s 5G).
-      #
-      # Upstream ships kernel/Kbuild (standard kbuild, obj-$(CONFIG_KSU)
-      # += kernelsu.o) plus kernel/Makefile (LKM mode). kbuild prefers
-      # Kbuild, so copying the directory is enough.
-      # ------------------------------------------------------------------
-      - name: Integrate KernelSU (official, 4.14-compatible)
-        run: |
-          git clone --depth 1 https://github.com/tiann/KernelSU KernelSU
-          cd KernelSU && git log -1 --oneline && cd ..
-
-          # Must be a SYMLINK, not a copy. KernelSU/kernel/include/uapi is
-          # itself a symlink to the repo-root uapi/ directory; copying breaks
-          # that chain (it would resolve to drivers/uapi, which does not
-          # exist) and allowlist.h fails on #include "uapi/app_profile.h".
-          # Official setup.sh does exactly this ln -sf.
-          rm -rf kernel/drivers/kernelsu
-          cd kernel
-          ln -sf ../KernelSU/kernel drivers/kernelsu
-
-          grep -q 'kernelsu' drivers/Makefile \
-            || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q 'kernelsu/Kconfig' drivers/Kconfig \
-            || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
-          echo '=== symlink chain ==='
-          ls -la drivers/kernelsu
-          ls -la drivers/kernelsu/include/uapi
-          echo '=== uapi resolves? ==='
-          head -3 drivers/kernelsu/include/uapi/app_profile.h
-          echo '=== Kbuild head ==='; head -6 drivers/kernelsu/Kbuild
-          echo '--- static_call guard (must be version-gated) ---'
-          grep -B2 -A2 'static_call.h' drivers/kernelsu/hook/lsm_hook.c || true
-
-      # ------------------------------------------------------------------
-      # path_umount(): absent in 4.14 (fs/namespace.c 3576 lines, verified).
-      # builtin/feature/kernel_umount.c may reference it. Harmless if unused.
-      # ------------------------------------------------------------------
-      - name: Patch path_umount for 4.14
+          git init kernel
+          git -C kernel remote add origin https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S
+          git -C kernel fetch --depth=1 origin "$KERNEL_REV"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$KERNEL_REV"
+          test -f kernel/arch/arm64/boot/dts/mediatek/chopin.dts
+          git init KernelSU
+          git -C KernelSU remote add origin https://github.com/tiann/KernelSU
+          git -C KernelSU fetch --depth=1 origin "$KSU_REV"
+          git -C KernelSU checkout --detach FETCH_HEAD
+          test "$(git -C KernelSU rev-parse HEAD)" = "$KSU_REV"
+          git -C kernel rev-parse HEAD > source-revisions.txt
+          git -C KernelSU rev-parse HEAD >> source-revisions.txt
+      - name: Integrate KernelSU and path_umount backport
         run: |
           cd kernel
-          if grep -q 'void path_umount' fs/namespace.c; then
-            echo 'already present'
-          else
+          ln -s ../../KernelSU/kernel drivers/kernelsu
+          test -f drivers/kernelsu/include/uapi/app_profile.h
+          test -f drivers/kernelsu/Kbuild
+          grep -q 'kernelsu/' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q 'kernelsu/Kconfig' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+          if ! grep -qE '^(int|void) path_umount\(' fs/namespace.c; then
             cat "$GITHUB_WORKSPACE/fs_namespace_append.c" >> fs/namespace.c
-            echo 'appended'
           fi
-          grep -c 'path_umount' drivers/kernelsu/feature/kernel_umount.c \
-            drivers/kernelsu/extension/umount_paths.c 2>/dev/null || true
-
-      # ------------------------------------------------------------------
-      # Device config facts (measured on the phone):
-      #   KPROBES    = not set  -> must enable (KSU depends on it)
-      #   EXT4_FS    = y
-      #   KALLSYMS   = y
-      #   DEBUG_INFO = y        -> disable, keeps Image under 128 MB
-      # ------------------------------------------------------------------
-      - name: Configure from device baseline
+      - name: Configure using measured device baseline
         run: |
           cd kernel
           mkdir -p out
           cp "$GITHUB_WORKSPACE/device.config" out/.config
-
-          echo 'CONFIG_KPROBES=y' >> out/.config
-          echo 'CONFIG_KSU=y'     >> out/.config
-
-          echo '# CONFIG_KPM is not set'                >> out/.config
-          echo '# CONFIG_KSU_DEBUG is not set'          >> out/.config
-          echo '# CONFIG_DEBUG_INFO is not set'         >> out/.config
-          echo '# CONFIG_DEBUG_INFO_REDUCED is not set' >> out/.config
-          echo '# CONFIG_LOCALVERSION_AUTO is not set'  >> out/.config
-
-          make O=out ARCH=$ARCH olddefconfig
-
-          echo '=== FINAL CONFIG CHECK ==='
-          grep -E '^CONFIG_(KSU|KPROBES|KRETPROBES|HAVE_KPROBES|HAVE_SYSCALL_TRACEPOINTS|EXT4_FS|KALLSYMS|KALLSYMS_ALL|DEBUG_INFO)=' out/.config || true
-
-      # ------------------------------------------------------------------
-      # FAST CHECK: compile only KSU. If this fails we learn the reason in
-      # ~2 minutes instead of waiting for a full kernel build.
-      # ------------------------------------------------------------------
-      - name: Fast check - compile KSU only
+          scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS -e KRETPROBES -d DEBUG_INFO -d DEBUG_INFO_REDUCED -d LOCALVERSION_AUTO --set-str LOCALVERSION '-gaa24d707761c'
+          make O=out ARCH=arm64 olddefconfig
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+          grep -q '^CONFIG_EXT4_FS=y$' out/.config
+      - name: Prepare and compile KernelSU first
         run: |
-          cd kernel
           set -o pipefail
-          MAKE_ARGS="O=out ARCH=$ARCH \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
-
-          echo '--- prepare (generates include/generated/compile.h) ---'
-          make $MAKE_ARGS prepare modules_prepare 2>&1 | tail -20
-          ls -la out/include/generated/compile.h || echo 'compile.h STILL MISSING'
-
-          echo '--- compile drivers/kernelsu/ ---'
-          make -j2 $MAKE_ARGS drivers/kernelsu/ 2>&1 | tail -80
-          echo '======= KSU-ONLY COMPILE OK ======='
-
-      # ------------------------------------------------------------------
-      # -j2: clang-r383902 peaks at 3-4 GB RSS on MTK translation units.
-      # -j4 on a 16 GB runner triggers the OOM killer -> EPIPE in make.
-      # ------------------------------------------------------------------
-      - name: Build
-        run: |
           cd kernel
-          free -h
+          args=(O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
+          make "${args[@]}" prepare modules_prepare init/version.o 2>&1 | tee ../prepare.log
+          test -f out/include/generated/compile.h
+          make -j2 "${args[@]}" drivers/kernelsu/ 2>&1 | tee ../ksu-check.log
+      - name: Build full kernel
+        run: |
           set -o pipefail
-          make -j2 O=out ARCH=$ARCH \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            KCFLAGS="-Wno-error -Wno-undef" \
-            2>&1 | tee ../build.log \
-            || { echo '======= BUILD FAILED, last 120 ======='; tail -120 ../build.log; exit 1; }
-          echo '======= BUILD OK ======='
-
-      - name: Inspect output
+          cd kernel
+          args=(O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error)
+          make -j2 "${args[@]}" 2>&1 | tee ../build.log
+          test -s out/arch/arm64/boot/Image
+          test -s out/Module.symvers
+          grep -qE 'ksu_|kernelsu' out/System.map
+      - name: Collect images and diagnostic logs
+        if: always()
         run: |
-          ls -la kernel/out/arch/arm64/boot/ || true
-          for f in Image.gz-dtb Image.gz Image; do
-            p="kernel/out/arch/arm64/boot/$f"
-            [ -f "$p" ] && { echo "== $f"; ls -lh "$p"; md5sum "$p"; }
+          mkdir -p artifacts
+          for f in kernel/out/arch/arm64/boot/Image kernel/out/arch/arm64/boot/Image.gz kernel/out/arch/arm64/boot/Image.gz-dtb kernel/out/System.map kernel/out/Module.symvers kernel/out/.config kernel/out/include/generated/utsrelease.h source-revisions.txt prepare.log ksu-check.log build.log; do
+            if [ -f "$f" ]; then cp "$f" artifacts/; fi
           done
-          echo '== KSU symbols =='
-          grep -cE 'ksu_|kernelsu' kernel/out/System.map || echo 'none'
-          grep -E ' (ksu_|kernelsu)' kernel/out/System.map | head -8 || true
-
-      - name: Package AnyKernel3
-        run: |
-          git clone --depth 1 https://github.com/osm0sis/AnyKernel3
-          cd AnyKernel3
-          for f in Image.gz-dtb Image.gz Image dtb dtbo.img; do
-            src="../kernel/out/arch/arm64/boot/$f"
-            [ -f "$src" ] && cp "$src" .
-          done
-          cp "$GITHUB_WORKSPACE/anykernel.sh" .
-          zip -r9 chopin-SukiSU.zip .
-
+          cd artifacts
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: chopin-SukiSU-kernel
-          path: |
-            AnyKernel3/chopin-SukiSU.zip
-            kernel/out/arch/arm64/boot/Image*
-            kernel/out/arch/arm64/boot/dtb*
-            kernel/out/System.map
-            kernel/out/.config
-            build.log
+          name: chopin-kernelsu-verified-build
+          path: artifacts/
+          include-hidden-files: true
+          retention-days: 14
